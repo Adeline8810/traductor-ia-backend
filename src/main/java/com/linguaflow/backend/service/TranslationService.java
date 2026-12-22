@@ -295,13 +295,42 @@ public class TranslationService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "El archivo .wav no tiene una cabecera RIFF/WAVE válida.");
         }
+        // WAV files can contain optional chunks (LIST, JUNK, fact, ...), so the
+        // fmt/data fields are not guaranteed to start at byte 12/36.
         ByteBuffer wave = ByteBuffer.wrap(audioBytes).order(ByteOrder.LITTLE_ENDIAN);
-        int audioFormat = Short.toUnsignedInt(wave.getShort(20));
-        int sampleRate = wave.getInt(24);
-        int bitsPerSample = Short.toUnsignedInt(wave.getShort(34));
+        int offset = 12;
+        Integer audioFormat = null;
+        Integer channels = null;
+        Integer sampleRate = null;
+        Integer bitsPerSample = null;
+        while (offset + 8 <= audioBytes.length) {
+            String chunkId = new String(audioBytes, offset, 4, StandardCharsets.US_ASCII);
+            long chunkSize = Integer.toUnsignedLong(wave.getInt(offset + 4));
+            long dataOffset = (long) offset + 8;
+            if (dataOffset + chunkSize > audioBytes.length) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "El archivo WAV está truncado o contiene un bloque inválido.");
+            }
+            if ("fmt ".equals(chunkId)) {
+                if (chunkSize < 16) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "El bloque de formato WAV está incompleto.");
+                int fmt = (int) dataOffset;
+                audioFormat = Short.toUnsignedInt(wave.getShort(fmt));
+                channels = Short.toUnsignedInt(wave.getShort(fmt + 2));
+                sampleRate = wave.getInt(fmt + 4);
+                bitsPerSample = Short.toUnsignedInt(wave.getShort(fmt + 14));
+            }
+            offset = (int) (dataOffset + chunkSize + (chunkSize & 1));
+            if ("data".equals(chunkId)) break;
+        }
+        if (audioFormat == null || channels == null || sampleRate == null || bitsPerSample == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "El archivo WAV no contiene un bloque de formato válido.");
+        }
         if (audioFormat == 1 && bitsPerSample == 16 && sampleRate >= 8000 && sampleRate <= 48000) {
             config.put("encoding", "LINEAR16");
             config.put("sampleRateHertz", sampleRate);
+            if (channels > 1 && channels <= 8) config.put("audioChannelCount", channels);
         }
         // For other valid WAV codecs, let Speech-to-Text inspect the WAV header.
     }
