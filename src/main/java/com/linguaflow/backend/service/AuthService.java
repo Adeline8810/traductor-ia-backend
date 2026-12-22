@@ -123,7 +123,9 @@ public class AuthService {
         String normalizedEmail = email == null ? "" : email.trim().toLowerCase();
         Usuario usuario = usuarioRepository.findByEmail(normalizedEmail)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "La cuenta ya no está disponible."));
-        return new SessionResponse(usuario.getEmail(), usuario.getRol(), usuario.getNombre(), usuario.getProvider());
+        // Sliding session token: the frontend still enforces the six-minute idle timeout.
+        String renewedToken = jwtService.generateToken(usuario.getEmail(), usuario.getRol(), true);
+        return new SessionResponse(usuario.getEmail(), usuario.getRol(), usuario.getNombre(), usuario.getProvider(), renewedToken);
     }
 
     private record GoogleTokenInfo(String aud, String email, String email_verified, String sub, String name) {}

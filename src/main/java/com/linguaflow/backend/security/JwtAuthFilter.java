@@ -40,6 +40,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                         email, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
                 SecurityContextHolder.getContext().setAuthentication(auth);
                 if (request.getRequestURI().startsWith("/api/auth/session")
+                        || request.getRequestURI().startsWith("/api/translate/audio")
                         || request.getRequestURI().startsWith("/api/video-dubbing")) {
                     log.info("Authenticated request {} {} with a valid Bearer token", request.getMethod(), request.getRequestURI());
                 }
