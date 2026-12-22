@@ -45,7 +45,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                     log.info("Authenticated request {} {} with a valid Bearer token", request.getMethod(), request.getRequestURI());
                 }
             } else if (!jwtService.isValid(token)) {
-                log.warn("Rejected invalid/expired JWT for {} {}", request.getMethod(), request.getRequestURI());
+                log.warn("Rejected invalid/expired JWT for {} {}: {}", request.getMethod(), request.getRequestURI(),
+                        jwtService.invalidReason(token));
             }
         } else if (request.getRequestURI().startsWith("/api/auth/session")
                 || request.getRequestURI().startsWith("/api/video-dubbing")) {

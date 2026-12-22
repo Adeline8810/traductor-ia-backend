@@ -1,7 +1,9 @@
 package com.linguaflow.backend.security;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.SignatureException;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -45,6 +47,19 @@ public class JwtService {
             return claims.getExpiration().after(new Date());
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    public String invalidReason(String token) {
+        try {
+            parseClaims(token);
+            return "No se pudo validar la fecha de expiración del JWT.";
+        } catch (ExpiredJwtException exception) {
+            return "El JWT expiró en " + exception.getClaims().getExpiration() + ".";
+        } catch (SignatureException exception) {
+            return "La firma del JWT no coincide con JWT_SECRET; comprueba que login y validación usan la misma configuración.";
+        } catch (Exception exception) {
+            return "JWT inválido (" + exception.getClass().getSimpleName() + ").";
         }
     }
 
