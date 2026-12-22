@@ -26,6 +26,12 @@ La implementación anterior de ElevenLabs se conserva para compatibilidad. La ru
 
 El endpoint activo convierte automáticamente los clips WebM de cámara a MP4 H.264 con audio AAC antes de subirlos a Sync Labs. Usa `ffprobe` para validar ambas pistas y no contacta Sync Labs si falta FFmpeg, falta audio o falla la validación. Configura `FFMPEG_PATH` y `FFPROBE_PATH` solo si sus ejecutables no están en `PATH`.
 
+## Traducción de archivos de audio
+
+La transcripción usa Google Speech-to-Text v1 mediante ADC; después, el texto transcrito se traduce con Cloud Translation Basic usando `GOOGLE_TRANSLATION_API_KEY`. La Speech-to-Text API publica 60 minutos gratuitos al mes; el uso que supere el límite puede cobrarse. Para desarrollo local, instala Google Cloud CLI, ejecuta `gcloud auth application-default login` con la cuenta del proyecto y define `GOOGLE_CLOUD_PROJECT` en el entorno de Spring Boot/STS. Activa Speech-to-Text API y Cloud Translation API en ese proyecto. ADC y el proyecto deben estar disponibles en el proceso que inicia Spring Tool Suite. Los archivos de hasta 9 MB se aceptan para la petición síncrona.
+
+`GOOGLE_TRANSLATION_API_KEY` no autentica la transcripción; Speech-to-Text requiere ADC. La variable `TRANSCRIPTION_PROVIDER` queda en `google` por defecto. El proveedor anterior se puede seleccionar con `TRANSCRIPTION_PROVIDER=openai` y `TRANSCRIPTION_API_KEY`, pero ese flujo puede tener coste.
+
 En Windows, después de instalar FFmpeg, inicia el backend con `powershell -ExecutionPolicy Bypass -File .\run-local-with-elevenlabs.ps1`. El script solicita la clave con entrada oculta, la mantiene solo en el entorno del proceso Spring Boot y la elimina al cerrar el proceso.
 
 ## Doblaje de vídeo: sync. labs (plan gratuito)

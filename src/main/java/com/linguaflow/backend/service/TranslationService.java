@@ -2,6 +2,7 @@ package com.linguaflow.backend.service;
 
 import com.linguaflow.backend.dto.TranslateRequest;
 import com.linguaflow.backend.dto.TranslationResponse;
+import com.google.auth.oauth2.GoogleCredentials;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpStatus;
@@ -25,16 +26,22 @@ public class TranslationService {
     private final String googleApiKey;
     private final String transcriptionApiKey;
     private final String transcriptionUrl;
+    private final String transcriptionProvider;
+    private final String googleProjectId;
 
     public TranslationService(
             @Value("${app.translation.provider:google}") String translationProvider,
             @Value("${app.google-cloud.api-key:}") String googleApiKey,
             @Value("${app.transcription.api-key:}") String transcriptionApiKey,
-            @Value("${app.transcription.url:https://api.openai.com/v1/audio/transcriptions}") String transcriptionUrl) {
+            @Value("${app.transcription.url:https://api.openai.com/v1/audio/transcriptions}") String transcriptionUrl,
+            @Value("${app.transcription.provider:google}") String transcriptionProvider,
+            @Value("${app.google-cloud.project-id:}") String googleProjectId) {
         this.translationProvider = translationProvider;
         this.googleApiKey = googleApiKey;
         this.transcriptionApiKey = transcriptionApiKey;
         this.transcriptionUrl = transcriptionUrl;
+        this.transcriptionProvider = transcriptionProvider;
+        this.googleProjectId = googleProjectId;
     }
 
     private static RestClient createClient() {
@@ -166,10 +173,14 @@ public class TranslationService {
 
     public TranslationResponse translateAudio(MultipartFile audio, String sourceLanguage, String targetLanguage) {
         if (audio == null || audio.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Selecciona un archivo de audio.");
-        if (audio.getSize() > 25L * 1024 * 1024) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "El audio no puede superar 25 MB.");
+        if (audio.getSize() > 9L * 1024 * 1024) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "El audio no puede superar 9 MB para la transcripción síncrona gratuita.");
+        if (transcriptionProvider.equalsIgnoreCase("google")) {
+            String transcript = transcribeWithGoogleSpeech(audio, sourceLanguage);
+            return translate(new TranslateRequest(transcript, sourceLanguage == null ? "auto" : sourceLanguage, targetLanguage));
+        }
         if (transcriptionApiKey.isBlank()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "La transcripción de archivos requiere configurar OPENAI_API_KEY en el backend.");
+                    "La transcripción no está configurada. Usa Speech-to-Text de Google o configura la clave del proveedor de transcripción.");
         }
         try {
             ByteArrayResource file = new ByteArrayResource(audio.getBytes()) {
@@ -196,5 +207,87 @@ public class TranslationService {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     "No se pudo transcribir el audio. Revisa la clave y el proveedor de transcripción.");
         }
+    }
+
+    private String transcribeWithGoogleSpeech(MultipartFile audio, String sourceLanguage) {
+        if (googleProjectId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Falta GOOGLE_CLOUD_PROJECT para transcribir audio con Speech-to-Text.");
+        }
+        try {
+            GoogleCredentials credentials = GoogleCredentials.getApplicationDefault()
+                    .createScoped("https://www.googleapis.com/auth/cloud-platform");
+            credentials.refreshIfExpired();
+            String accessToken = credentials.getAccessToken() == null
+                    ? credentials.refreshAccessToken().getTokenValue()
+                    : credentials.getAccessToken().getTokenValue();
+
+            Map<String, Object> config = new java.util.LinkedHashMap<>();
+            String lang = sourceLanguage == null ? "auto" : sourceLanguage;
+            if (!lang.equalsIgnoreCase("auto")) config.put("languageCode", speechLanguageCode(lang));
+            else {
+                config.put("languageCode", "es-ES");
+                config.put("alternativeLanguageCodes", java.util.List.of("en-US", "fr-FR", "de-DE"));
+            }
+            config.put("enableAutomaticPunctuation", true);
+            String contentType = audio.getContentType() == null ? "" : audio.getContentType().toLowerCase();
+            if (contentType.contains("webm")) {
+                config.put("encoding", "WEBM_OPUS");
+                config.put("sampleRateHertz", 48000);
+            } else if (contentType.contains("ogg")) {
+                config.put("encoding", "OGG_OPUS");
+                config.put("sampleRateHertz", 48000);
+            }
+            Map<String, Object> body = Map.of(
+                    "config", config,
+                    "audio", Map.of("content", java.util.Base64.getEncoder().encodeToString(audio.getBytes())));
+            Map<?, ?> response = client.post()
+                    .uri("https://speech.googleapis.com/v1/speech:recognize")
+                    .header("Authorization", "Bearer " + accessToken)
+                    .header("x-goog-user-project", googleProjectId)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve().body(Map.class);
+            Object results = response == null ? null : response.get("results");
+            if (results instanceof java.util.List<?> list) {
+                StringBuilder transcript = new StringBuilder();
+                for (Object result : list) {
+                    if (!(result instanceof Map<?, ?> resultMap)) continue;
+                    Object alternatives = resultMap.get("alternatives");
+                    if (alternatives instanceof java.util.List<?> choices && !choices.isEmpty()
+                            && choices.get(0) instanceof Map<?, ?> choice && choice.get("transcript") instanceof String part) {
+                        if (!transcript.isEmpty()) transcript.append(' ');
+                        transcript.append(part.trim());
+                    }
+                }
+                if (!transcript.isEmpty()) return transcript.toString();
+            }
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Google Speech-to-Text no detectó voz. Comprueba el audio y el idioma de origen.");
+        } catch (ResponseStatusException exception) {
+            throw exception;
+        } catch (org.springframework.web.client.RestClientResponseException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Google Speech-to-Text respondió HTTP " + exception.getStatusCode().value()
+                            + ". Comprueba que la API esté habilitada, la cuota gratuita y el acceso ADC.");
+        } catch (Exception exception) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "No se pudo autenticar Speech-to-Text con ADC. Configura credenciales de Google Cloud para el proceso de Spring Boot.");
+        }
+    }
+
+    private String speechLanguageCode(String language) {
+        return switch (language.toLowerCase()) {
+            case "es" -> "es-ES";
+            case "en" -> "en-US";
+            case "fr" -> "fr-FR";
+            case "de" -> "de-DE";
+            case "it" -> "it-IT";
+            case "pt" -> "pt-BR";
+            case "ja" -> "ja-JP";
+            case "zh" -> "cmn-Hans-CN";
+            case "ar" -> "ar-SA";
+            default -> language;
+        };
     }
 }
