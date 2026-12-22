@@ -2,10 +2,6 @@ package com.linguaflow.backend.service;
 
 import com.linguaflow.backend.dto.TranslateRequest;
 import com.linguaflow.backend.dto.TranslationResponse;
-import com.google.cloud.translate.v3.LocationName;
-import com.google.cloud.translate.v3.TranslateTextRequest;
-import com.google.cloud.translate.v3.TranslateTextResponse;
-import com.google.cloud.translate.v3.TranslationServiceClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpStatus;
@@ -26,23 +22,17 @@ import java.util.Map;
 public class TranslationService {
     private final RestClient client = createClient();
     private final String translationProvider;
-    private final String googleProjectId;
-    private final String googleLocation;
-    private final String googleModel;
+    private final String googleApiKey;
     private final String transcriptionApiKey;
     private final String transcriptionUrl;
 
     public TranslationService(
-            @Value("${app.translation.provider:mymemory}") String translationProvider,
-            @Value("${app.google-cloud.project-id:}") String googleProjectId,
-            @Value("${app.google-cloud.location:global}") String googleLocation,
-            @Value("${app.google-cloud.model:}") String googleModel,
+            @Value("${app.translation.provider:google}") String translationProvider,
+            @Value("${app.google-cloud.api-key:}") String googleApiKey,
             @Value("${app.transcription.api-key:}") String transcriptionApiKey,
             @Value("${app.transcription.url:https://api.openai.com/v1/audio/transcriptions}") String transcriptionUrl) {
         this.translationProvider = translationProvider;
-        this.googleProjectId = googleProjectId;
-        this.googleLocation = googleLocation;
-        this.googleModel = googleModel;
+        this.googleApiKey = googleApiKey;
         this.transcriptionApiKey = transcriptionApiKey;
         this.transcriptionUrl = transcriptionUrl;
     }
@@ -76,7 +66,8 @@ public class TranslationService {
                     "El proveedor gratuito alcanzó su cuota diaria. Inténtalo mañana o configura otro proveedor.");
             }
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    "El proveedor de traducción respondió con error HTTP " + exception.getStatusCode().value() + ".");
+                    "Google Cloud Translation respondió con HTTP " + exception.getStatusCode().value()
+                            + ". Comprueba que la clave tenga habilitada Cloud Translation API.");
         } catch (Exception exception) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     "No se pudo conectar con el proveedor gratuito de traducción. Revisa la conexión e inténtalo otra vez.");
@@ -142,30 +133,35 @@ public class TranslationService {
     }
 
     private String translateWithGoogle(String text, String sourceLanguage, String targetLanguage) {
-        if (googleProjectId.isBlank()) {
+        if (googleApiKey.isBlank()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "Falta configurar GOOGLE_CLOUD_PROJECT en el backend para traducir.");
+                    "Falta GOOGLE_TRANSLATION_API_KEY en el entorno de Spring Boot.");
         }
-        try (TranslationServiceClient google = TranslationServiceClient.create()) {
-            var builder = TranslateTextRequest.newBuilder()
-                    .setParent(LocationName.of(googleProjectId, googleLocation).toString())
-                    .addContents(text)
-                    .setMimeType("text/plain")
-                    .setTargetLanguageCode(targetLanguage);
-            if (sourceLanguage != null && !sourceLanguage.equalsIgnoreCase("auto")) {
-                builder.setSourceLanguageCode(sourceLanguage);
-            }
-            if (!googleModel.isBlank()) builder.setModel(googleModel);
-            TranslateTextResponse response = google.translateText(builder.build());
-            if (response.getTranslationsCount() == 0 || response.getTranslations(0).getTranslatedText().isBlank()) {
-                throw new IllegalStateException("Google Cloud Translation no devolvió una traducción.");
-            }
-            return response.getTranslations(0).getTranslatedText();
-        } catch (ResponseStatusException exception) {
-            throw exception;
-        } catch (Exception exception) {
-            throw new IllegalStateException("No se pudo acceder a Google Cloud Translation mediante ADC.", exception);
+        if (targetLanguage == null || targetLanguage.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Selecciona el idioma de destino.");
         }
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("q", text);
+        body.put("target", targetLanguage);
+        body.put("format", "text");
+        if (sourceLanguage != null && !sourceLanguage.isBlank() && !sourceLanguage.equalsIgnoreCase("auto")) {
+            body.put("source", sourceLanguage);
+        }
+        Map<?, ?> response = client.post()
+                .uri("https://translation.googleapis.com/language/translate/v2")
+                .header("X-Goog-Api-Key", googleApiKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body)
+                .retrieve().body(Map.class);
+        Object data = response == null ? null : response.get("data");
+        Object translations = data instanceof Map<?, ?> map ? map.get("translations") : null;
+        Object first = translations instanceof java.util.List<?> list && !list.isEmpty() ? list.get(0) : null;
+        Object translated = first instanceof Map<?, ?> map ? map.get("translatedText") : null;
+        if (!(translated instanceof String translatedText) || translatedText.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Google Cloud Translation no devolvió una traducción válida.");
+        }
+        return org.springframework.web.util.HtmlUtils.htmlUnescape(translatedText);
     }
 
     public TranslationResponse translateAudio(MultipartFile audio, String sourceLanguage, String targetLanguage) {

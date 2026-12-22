@@ -1,25 +1,22 @@
 # Configuración de servicios de LinguaFlow
 
-## Traducción de texto: Google Cloud Translation v3
+## Traducción de texto: Google Cloud Translation Basic (v2)
 
-La aplicación usa el modelo NMT predeterminado de Cloud Translation v3. Puede detectar idioma si `sourceLanguage` es `auto`. Para una traducción más contextual, se puede seleccionar el modelo Translation LLM configurando `GOOGLE_TRANSLATION_MODEL` con el nombre de recurso indicado por Google para el proyecto y la ubicación. La calidad depende del modelo elegido; Translation LLM puede tener coste distinto al NMT.
+El backend usa el modelo NMT de Google Cloud Translation Basic. Detecta el idioma de origen si `sourceLanguage` es `auto`. Google publica 500.000 caracteres mensuales sin coste; el uso que supere ese límite puede generar cargos. Si quieres evitar cargos, configura una cuota dura en Google Cloud Console además de vigilar el consumo.
 
-La aplicación no habilita APIs, facturación ni hace peticiones de traducción al arrancar. La primera llamada del usuario a `/api/translation/translate` sí consume la cuota del servicio configurado.
+1. En [Google Cloud Console](https://console.cloud.google.com/), selecciona el proyecto de la clave.
+2. Activa **Cloud Translation API** y revisa la cuenta de facturación y sus límites.
+3. Crea una **API key** restringida a Cloud Translation API. No uses el OAuth Client Secret `GOCSPX-...` ni el Client ID `...apps.googleusercontent.com`: esas credenciales son para iniciar sesión, no para traducir.
+4. Define `GOOGLE_TRANSLATION_API_KEY` en el entorno del proceso de Spring Boot (STS o terminal). No pegues la clave real en este archivo ni la subas a Git.
 
-1. En [Google Cloud Console](https://console.cloud.google.com/), selecciona o crea un proyecto.
-2. En **APIs y servicios**, activa **Cloud Translation API** cuando decidas empezar a consumir el servicio.
-3. En **Facturación**, revisa el estado y los precios antes de habilitarla: la API puede requerir facturación.
-4. Crea una cuenta de servicio con acceso mínimo necesario, por ejemplo `Cloud Translation API User`, o usa ADC local con una identidad autorizada.
-5. Para desarrollo local, ejecuta `gcloud auth application-default login` y configura `GOOGLE_CLOUD_PROJECT`. También puede usarse `GOOGLE_APPLICATION_CREDENTIALS` apuntando a un JSON de cuenta de servicio fuera del repositorio.
-6. Para producción, usa una identidad de servicio administrada/Workload Identity y ADC del entorno. No despliegues un JSON de clave junto a la aplicación.
+En `application.properties` ya está el enlace:
 
-Variables:
+```properties
+app.google-cloud.api-key=${GOOGLE_TRANSLATION_API_KEY:}
+app.translation.provider=${TRANSLATION_PROVIDER:google}
+```
 
-- `GOOGLE_CLOUD_PROJECT`: ID del proyecto (obligatorio).
-- `GOOGLE_TRANSLATION_LOCATION`: ubicación, por defecto `global`.
-- `GOOGLE_TRANSLATION_MODEL`: opcional; vacío usa el NMT predeterminado.
-- `GOOGLE_APPLICATION_CREDENTIALS`: ruta local a credenciales ADC, solo cuando no se usa inicio de sesión ADC o identidad administrada.
-- `TRANSLATION_PROVIDER`: por defecto `google`.
+Si la variable está vacía, el backend responde que falta `GOOGLE_TRANSLATION_API_KEY`. Reinicia Spring Boot después de añadirla.
 
 Perfiles de Spring: `SPRING_PROFILES_ACTIVE=dev` para desarrollo y `SPRING_PROFILES_ACTIVE=prod` para producción. Configura variables en el sistema/entorno del proceso; no las pongas en Git.
 
@@ -39,4 +36,4 @@ En Windows, instala el ZIP **essentials** desde [Gyan.dev](https://www.gyan.dev/
 
 ## Costos y activación
 
-El registro de un proyecto y de credenciales no activa por sí solo esta integración en la nube. Habilitar Cloud Translation, asociar facturación o enviar texto a la API son acciones que pueden generar cargos. No se hicieron desde este cambio. Revisa precios y límites en la consola antes de habilitarla.
+Cloud Translation Basic tiene un tramo mensual publicado como gratuito de hasta 500.000 caracteres. Los cargos pueden empezar al superar ese tramo si el proyecto tiene facturación habilitada; la clave por sí sola no impone un tope de gasto. Configura límites de cuota en Google Cloud si necesitas impedir consumo adicional.
