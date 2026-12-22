@@ -16,7 +16,11 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.net.http.HttpClient;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Map;
 
 @Service
@@ -230,17 +234,25 @@ public class TranslationService {
                 config.put("alternativeLanguageCodes", java.util.List.of("en-US", "fr-FR", "de-DE"));
             }
             config.put("enableAutomaticPunctuation", true);
-            String contentType = audio.getContentType() == null ? "" : audio.getContentType().toLowerCase();
-            if (contentType.contains("webm")) {
+            byte[] audioBytes = audio.getBytes();
+            String contentType = audio.getContentType() == null ? "" : audio.getContentType().toLowerCase(Locale.ROOT);
+            String filename = audio.getOriginalFilename() == null ? "" : audio.getOriginalFilename().toLowerCase(Locale.ROOT);
+            if (contentType.contains("webm") || filename.endsWith(".webm")) {
                 config.put("encoding", "WEBM_OPUS");
                 config.put("sampleRateHertz", 48000);
-            } else if (contentType.contains("ogg")) {
+            } else if (contentType.contains("ogg") || filename.endsWith(".ogg") || filename.endsWith(".opus")) {
                 config.put("encoding", "OGG_OPUS");
                 config.put("sampleRateHertz", 48000);
+            } else if (contentType.contains("mpeg") || contentType.contains("mp3") || filename.endsWith(".mp3")) {
+                config.put("encoding", "MP3");
+            } else if (contentType.contains("flac") || filename.endsWith(".flac")) {
+                config.put("encoding", "FLAC");
+            } else if (contentType.contains("wav") || filename.endsWith(".wav")) {
+                configureWaveAudio(config, audioBytes);
             }
             Map<String, Object> body = Map.of(
                     "config", config,
-                    "audio", Map.of("content", java.util.Base64.getEncoder().encodeToString(audio.getBytes())));
+                    "audio", Map.of("content", java.util.Base64.getEncoder().encodeToString(audioBytes)));
             Map<?, ?> response = client.post()
                     .uri("https://speech.googleapis.com/v1/speech:recognize")
                     .header("Authorization", "Bearer " + accessToken)
@@ -274,6 +286,24 @@ public class TranslationService {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "No se pudo autenticar Speech-to-Text con ADC. Configura credenciales de Google Cloud para el proceso de Spring Boot.");
         }
+    }
+
+    private void configureWaveAudio(Map<String, Object> config, byte[] audioBytes) {
+        if (audioBytes.length < 44
+                || !new String(audioBytes, 0, 4, StandardCharsets.US_ASCII).equals("RIFF")
+                || !new String(audioBytes, 8, 4, StandardCharsets.US_ASCII).equals("WAVE")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "El archivo .wav no tiene una cabecera RIFF/WAVE válida.");
+        }
+        ByteBuffer wave = ByteBuffer.wrap(audioBytes).order(ByteOrder.LITTLE_ENDIAN);
+        int audioFormat = Short.toUnsignedInt(wave.getShort(20));
+        int sampleRate = wave.getInt(24);
+        int bitsPerSample = Short.toUnsignedInt(wave.getShort(34));
+        if (audioFormat == 1 && bitsPerSample == 16 && sampleRate >= 8000 && sampleRate <= 48000) {
+            config.put("encoding", "LINEAR16");
+            config.put("sampleRateHertz", sampleRate);
+        }
+        // For other valid WAV codecs, let Speech-to-Text inspect the WAV header.
     }
 
     private String speechLanguageCode(String language) {
