@@ -33,7 +33,7 @@ public class TranslationService {
     private final String transcriptionUrl;
 
     public TranslationService(
-            @Value("${app.translation.provider:google}") String translationProvider,
+            @Value("${app.translation.provider:mymemory}") String translationProvider,
             @Value("${app.google-cloud.project-id:}") String googleProjectId,
             @Value("${app.google-cloud.location:global}") String googleLocation,
             @Value("${app.google-cloud.model:}") String googleModel,
@@ -61,25 +61,84 @@ public class TranslationService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El texto debe tener entre 1 y 10 000 caracteres.");
         }
         try {
-            if (!translationProvider.equalsIgnoreCase("google")) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                        "Proveedor de traducción de texto no configurado. Selecciona TRANSLATION_PROVIDER=google.");
-            }
-            String translatedText = translateWithGoogle(text, request.sourceLanguage(), request.targetLanguage());
+            String translatedText = switch (translationProvider.toLowerCase()) {
+                case "google" -> translateWithGoogle(text, request.sourceLanguage(), request.targetLanguage());
+                case "mymemory" -> translateWithMyMemory(text, request.sourceLanguage(), request.targetLanguage());
+                default -> throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "Proveedor de traducción no reconocido. Usa TRANSLATION_PROVIDER=mymemory o google.");
+            };
             return new TranslationResponse(text, translatedText, request.sourceLanguage(), request.targetLanguage());
         } catch (ResponseStatusException exception) {
             throw exception;
         } catch (RestClientResponseException exception) {
             if (exception.getStatusCode().value() == 429) {
                 throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
-                    "Google Cloud Translation rechazó la solicitud por cuota o facturación.");
+                    "El proveedor gratuito alcanzó su cuota diaria. Inténtalo mañana o configura otro proveedor.");
             }
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    "Google Cloud Translation respondió con error HTTP " + exception.getStatusCode().value() + ".");
+                    "El proveedor de traducción respondió con error HTTP " + exception.getStatusCode().value() + ".");
         } catch (Exception exception) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    "No se pudo traducir el texto. Revisa ADC, GOOGLE_CLOUD_PROJECT y el acceso de Cloud Translation.");
+                    "No se pudo conectar con el proveedor gratuito de traducción. Revisa la conexión e inténtalo otra vez.");
         }
+    }
+
+    private String translateWithMyMemory(String text, String sourceLanguage, String targetLanguage) {
+        String source = sourceLanguage == null || sourceLanguage.isBlank() ? "auto" : sourceLanguage;
+        String target = targetLanguage == null ? "" : targetLanguage.trim();
+        if (target.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Selecciona el idioma de destino.");
+
+        // MyMemory accepts at most 500 UTF-8 bytes per segment. Keep word boundaries
+        // and join the translated segments so longer text works within its API limit.
+        StringBuilder translated = new StringBuilder();
+        for (String segment : splitUtf8(text, 480)) {
+            Map<?, ?> result = client.get().uri(uri -> uri
+                            .scheme("https").host("api.mymemory.translated.net").path("/get")
+                            .queryParam("q", segment)
+                            .queryParam("langpair", source + "|" + target)
+                            .build())
+                    .header("Accept", "application/json")
+                    .retrieve().body(Map.class);
+            Object status = result == null ? null : result.get("responseStatus");
+            int code = status instanceof Number number ? number.intValue() : 0;
+            if (code == 429 || code == 456) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                        "Se alcanzó el límite gratuito diario de MyMemory. Prueba de nuevo mañana.");
+            }
+            Object data = result == null ? null : result.get("responseData");
+            Object value = data instanceof Map<?, ?> map ? map.get("translatedText") : null;
+            if (code < 200 || code >= 300 || !(value instanceof String piece) || piece.isBlank()) {
+                Object details = result == null ? null : result.get("responseDetails");
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                        "MyMemory no devolvió una traducción válida" + (details == null ? "." : ": " + details));
+            }
+            if (!translated.isEmpty()) translated.append(' ');
+            translated.append(org.springframework.web.util.HtmlUtils.htmlUnescape(piece));
+        }
+        return translated.toString();
+    }
+
+    private static java.util.List<String> splitUtf8(String text, int maxBytes) {
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        StringBuilder part = new StringBuilder();
+        int bytes = 0;
+        for (String word : text.split("\\s+")) {
+            int wordBytes = word.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (wordBytes > maxBytes) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Hay una palabra demasiado larga para el servicio de traducción.");
+            int separator = part.isEmpty() ? 0 : 1;
+            if (!part.isEmpty() && bytes + separator + wordBytes > maxBytes) {
+                parts.add(part.toString());
+                part.setLength(0);
+                bytes = 0;
+                separator = 0;
+            }
+            if (separator == 1) part.append(' ');
+            part.append(word);
+            bytes += separator + wordBytes;
+        }
+        if (!part.isEmpty()) parts.add(part.toString());
+        return parts;
     }
 
     private String translateWithGoogle(String text, String sourceLanguage, String targetLanguage) {
