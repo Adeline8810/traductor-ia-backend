@@ -1,5 +1,6 @@
 package com.linguaflow.backend.security;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -11,7 +12,6 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -23,6 +23,8 @@ import java.util.List;
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
+
+    private static final ObjectMapper AUTH_ERROR_MAPPER = new ObjectMapper();
 
     @Value("${app.cors.allowed-origins:http://localhost:4200,http://127.0.0.1:4200,https://localhost}")
     private String allowedOrigins;
@@ -39,7 +41,15 @@ public class SecurityConfig {
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(errors -> errors
-                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+                        .authenticationEntryPoint((request, response, exception) -> {
+                            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+                            response.setContentType("application/json;charset=UTF-8");
+                            Object reason = request.getAttribute(JwtAuthFilter.AUTH_FAILURE_REASON);
+                            AUTH_ERROR_MAPPER.writeValue(response.getOutputStream(), java.util.Map.of(
+                                    "message", reason instanceof String message
+                                            ? message
+                                            : "El backend no encontró una autenticación válida para esta petición."));
+                        }))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/auth/session").authenticated()
                         .requestMatchers("/api/auth/**").permitAll()
